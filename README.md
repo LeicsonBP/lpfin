@@ -106,6 +106,7 @@ src/
 ├─ app/
 │  ├─ (auth)/login              # login Google + e-mail/senha
 │  ├─ auth/callback             # troca do code do OAuth pela sessão
+│  ├─ api/keep-alive            # cron diário: mantém o projeto Supabase Free ativo
 │  ├─ (app)/layout.tsx          # shell autenticado (sidebar no desktop; menu no topo + bottom-nav no mobile)
 │  ├─ (app)/mes                 # VISÃO MENSAL
 │  ├─ (app)/dashboard           # histórico + previsão
@@ -121,9 +122,10 @@ src/
    ├─ money.ts                  # aritmética em centavos
    ├─ format.ts                 # BRL, mês/ano, opções de select
    ├─ schemas.ts                # validação zod dos formulários
+   ├─ keep-alive.ts             # autorização do Vercel Cron (Bearer CRON_SECRET)
    ├─ data/                     # queries server-side por entidade
    ├─ actions/                  # Server Actions (CRUD + auth)
-   └─ supabase/                 # clients browser/server + updateSession
+   └─ supabase/                 # clients browser/server/administrativo + updateSession
 ```
 
 ## Regras de negócio implementadas
@@ -159,13 +161,18 @@ src/
 - **Ajuste individual de parcela**: editar o valor de uma parcela grava `is_adjusted = true`
   sem afetar as demais nem o total da compra.
 - **Contas em duas camadas**: `fixed_bills` é o molde (nome, vencimento, valor estimado) e
-  `fixed_bills_entries` guarda o valor real de cada mês (upsert por competência).
+  `fixed_bills_entries` guarda o valor real de cada mês (upsert por competência). Enquanto o mês não
+  tiver lançamento, a conta **fixa ativa** já entra nos totais pelo **valor estimado** (a linha mostra o
+  selo “estimado”); contas **parceladas** só aparecem nos meses em que a parcela existe e contas
+  **inativas** só com lançamento (histórico). Quem decide isso é `fixedBillMonthValues`
+  (`lib/finance.ts`), usada tanto pelo balanço quanto pela lista de contas.
 - **Contas com parcelas**: `fixed_bills.kind = 'installment'` cobre financiamentos/empréstimos — o
   cadastro pede o total de parcelas e em qual parcela a conta está hoje, e o sistema gera os
   lançamentos dos meses anteriores (pagos) e futuros. Na visão mensal a conta mostra `35/36`; a
   projeção usa o **valor real da parcela de cada mês** e a conta desaparece quando a série acaba.
-- **Balanço do mês**: `Ganhos − (Cartões + Contas + Folha)`, verde se positivo e vermelho
-  se negativo.
+- **Balanço do mês**: `Ganhos − (Cartões + Contas + Folha)` — as contas entram com o **valor real do
+  mês ou, sem lançamento, com o valor estimado**, independentemente do checkbox “pago” (que é só
+  controle pessoal e não altera totais). Verde se positivo, vermelho se negativo e neutro quando zera.
 - **Projeção futura** (`forecastNextMonths`): contas fixas pela média histórica real
   (fallback no valor base), parcelas pela soma exata já agendada e compras **à vista** pela média
   histórica (descontando o que já está agendado no mês).
@@ -281,7 +288,7 @@ O app pode ser instalado ("Instalar app" no Android / "Adicionar à Tela de Iní
    - **Root Directory**: `./`
    - **Build Command**: `next build` · **Output**: `.next` · **Install**: `npm install`
    - **Node.js Version**: 22.x (o `package.json` já declara `engines.node >= 20.9`)
-4. Em **Environment Variables**, cadastre as 4 variáveis (Production, Preview e Development):
+4. Em **Environment Variables**, cadastre as 5 variáveis (Production, Preview e Development):
 
    | Nome | Valor |
    |---|---|
@@ -289,6 +296,7 @@ O app pode ser instalado ("Instalar app" no Android / "Adicionar à Tela de Iní
    | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | `sb_publishable_...` |
    | `SUPABASE_SECRET_KEY` | `sb_secret_...` (uso restrito ao backend) |
    | `SUPABASE_JWKS_URL` | `https://hyubceacbustqjhmlovb.supabase.co/auth/v1/.well-known/jwks.json` |
+   | `CRON_SECRET` | string longa aleatória (`openssl rand -hex 32`) — keep-alive do Supabase |
 
 5. Clique em **Deploy** (~1–2 min) e copie a URL gerada (ex.: `https://lpfin.vercel.app`).
 
@@ -348,7 +356,52 @@ vercel --prod
 - [ ] Compra em lote gera as parcelas (cartão + visão mensal)
 - [ ] Fatura do cartão e contas fixas marcam como pagas
 - [ ] `/dashboard` exibe histórico e projeção
+- [ ] **Schedules → Cron Jobs** lista `/api/keep-alive · 0 9 * * *` (keep-alive do Supabase)
 - [ ] `npm run build`, `npm run lint` e `npm test` continuam verdes no CI local
+
+## Manter o Supabase ativo (plano Free)
+
+Projetos do **plano Free** são pausados depois de ~**7 dias com pouca atividade de banco** (algumas
+consultas por dia já bastam para manter o projeto ativo; a restauração é manual, pelo dashboard, com
+janela de 1 ano). O app é usado quase todo dia, mas para cobrir férias e períodos parados existe um
+**keep-alive diário**:
+
+| Peça | O que faz |
+|---|---|
+| `vercel.json` → `crons` | `GET /api/keep-alive` todo dia às **09:00 UTC** (`0 9 * * *` ≈ 06:00 em Brasília) |
+| `src/app/api/keep-alive/route.ts` | Confere o token e roda **uma consulta real** (`count` em `cards`, sem trafegar linhas) |
+| `src/lib/keep-alive.ts` | `checkCronAuth` — confere `Authorization: Bearer <CRON_SECRET>` em tempo constante |
+| `src/lib/supabase/admin.ts` | `createAdminClient()` com `SUPABASE_SECRET_KEY` (uso restrito ao servidor) |
+
+Como a autorização funciona:
+
+1. Cadastre `CRON_SECRET` na Vercel (**Settings → Environment Variables**, qualquer string longa —
+   `openssl rand -hex 32` serve).
+2. A Vercel envia esse valor sozinha no header `Authorization` de cada execução agendada.
+3. Sem token (ou com token errado) a rota responde **401**; sem `CRON_SECRET` configurado, **503**; se o
+   PostgREST falhar, **502** com a mensagem do banco — tudo fica nos logs da função.
+
+O caminho `/api/keep-alive` está em `PUBLIC_PATHS` (`src/lib/supabase/proxy.ts`): o cron **não carrega
+cookies** e, sem essa exceção, o proxy responderia `307 → /login` e o banco nunca seria consultado.
+
+**Testar**
+
+```powershell
+# local (sem o header → 401)
+curl.exe -H "Authorization: Bearer <CRON_SECRET>" http://localhost:3000/api/keep-alive
+# produção
+curl.exe -H "Authorization: Bearer <CRON_SECRET>" https://<sua-url>.vercel.app/api/keep-alive
+# → {"ok":true,"at":"2026-11-28T09:00:03.512Z"}
+```
+
+**Conferir o agendamento**: Vercel → projeto → **Schedules → Cron Jobs** deve listar
+`/api/keep-alive · 0 9 * * *` (cada execução aparece em **Logs**). Limites do plano **Hobby**: 1 execução
+**por dia** e horário com precisão de ±59 min; mudanças no `vercel.json` só valem após **novo deploy**.
+Projeto já pausado **não volta sozinho** — use **Resume project** no dashboard do Supabase.
+
+> Alternativas sem código novo: um monitor externo (cron-job.org, UptimeRobot) pingando
+> `https://<projeto>.supabase.co/rest/v1/cards?select=id&limit=1` com a `publishable key`, ou um workflow
+> agendado do GitHub Actions. Ambos servem de redundância ao cron da Vercel.
 
 ## Backlog (fora do v1)
 

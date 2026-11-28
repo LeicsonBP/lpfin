@@ -3,7 +3,12 @@ import { NextResponse, type NextRequest } from 'next/server';
 
 import { publicEnv } from '@/lib/env';
 
-const PUBLIC_PATHS = ['/login', '/auth', '/manifest.webmanifest'];
+/**
+ * Caminhos públicos (sem sessão). `/api/keep-alive` é chamado pelo Vercel Cron,
+ * que não carrega cookies — sem liberar aqui, o proxy responderia 307 → /login
+ * e a consulta ao Supabase nunca aconteceria.
+ */
+const PUBLIC_PATHS = ['/login', '/auth', '/manifest.webmanifest', '/api/keep-alive'];
 
 function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));

@@ -264,3 +264,19 @@ tabela `card_payments` (+RLS +trigger), colunas `series_id`/`is_recurring` em `i
   também termina em quase preto (`--ambient-dark` a 12% no sólido e 20% no vidro).
 
 
+---
+
+## [Ajustes v6] — conta fixa no balanço + keep-alive do Supabase
+
+| # | Pedido | Implementação |
+|---|---|---|
+| 1 | Conta fixa cadastrada só era descontada do balanço depois de marcar “pago” | `fixedBillMonthValues` (`lib/finance.ts`) centraliza a regra: conta **fixa ativa** entra sempre (valor real do mês ou `base_value` estimado), **parcelada** só nos meses em que a parcela existe e **inativa** só com lançamento (histórico). `summarizeMonth` passou a aceitar `readonly { amount: number }[]`, então `is_paid` (controle pessoal) não influencia totais. `mes/page.tsx` e `FixedBillsSection` usam a mesma função — lista e balanço nunca divergem. |
+| 2 | Projeto Supabase Free é pausado após ~7 dias sem atividade de banco | Keep-alive diário: `vercel.json` (`crons: 0 9 * * *`) → `GET /api/keep-alive`, autenticado por `Authorization: Bearer <CRON_SECRET>` (`lib/keep-alive.ts`, comparação em tempo constante) e com um `count` real em `cards` via `createAdminClient()` (`lib/supabase/admin.ts`, `SUPABASE_SECRET_KEY`). `/api/keep-alive` entrou em `PUBLIC_PATHS` — sem isso o proxy devolveria 307 → `/login` e a consulta nunca aconteceria. |
+
+### Validação
+
+- `npx tsc --noEmit` limpo · `npx eslint .` (exit 0) · `npm run build` (compilado; `/api/keep-alive` no manifesto de rotas) · `npm test` (**30 testes**: finance 19, keep-alive 6, schemas 5).
+- Testes cobrem a regra do balanço (conta sem lançamento entra pelo valor estimado; `is_paid` não muda o total; parcelada fora da janela e inativa sem lançamento ficam de fora) e a autorização do cron (sem secret → `not-configured`; header ausente, esquema errado ou token errado → `unauthorized`; token correto → `ok`).
+- `vercel.json` só tem efeito após novo deploy — conferir em **Schedules → Cron Jobs** (ou `vercel build --prod` e o array `crons` em `.vercel/output/config.json`).
+- Pendências manuais: `CRON_SECRET` nas env vars da Vercel e a migration `20250101000600_surface_style.sql` (`npm run db:migrate`).
+
