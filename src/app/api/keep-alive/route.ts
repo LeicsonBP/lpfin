@@ -11,11 +11,12 @@ export const runtime = 'nodejs';
  * Keep-alive do projeto Supabase (plano Free).
  *
  * O Supabase pausa projetos Free com baixa atividade de banco por 7 dias;
- * algumas consultas por dia já mantêm o projeto ativo. O Vercel Cron
- * (`vercel.json`, diário) chama esta rota, que executa uma consulta real e
- * barata: apenas o `count` das linhas de `cards`, sem trafegar dados.
+ * algumas consultas por dia já mantêm o projeto ativo. O schedule do Vercel
+ * (`vercel.json` → `schedules.supabase-keep-alive`, diário) chama esta rota,
+ * que executa uma consulta real e barata: apenas o `count` das linhas de
+ * `cards`, sem trafegar dados.
  */
-export async function GET(request: Request) {
+async function handleKeepAlive(request: Request) {
   const auth = checkCronAuth(request.headers.get('authorization'), process.env.CRON_SECRET);
 
   if (auth !== 'ok') {
@@ -46,3 +47,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ ok: false, reason }, { status: 502 });
   }
 }
+
+// O schedule usa `"requestMethod": "GET"`; POST fica aceito porque é o padrão
+// de um schedule com `path` e assim a rota não quebra se a config mudar.
+export { handleKeepAlive as GET, handleKeepAlive as POST };

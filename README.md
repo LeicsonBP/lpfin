@@ -356,7 +356,7 @@ vercel --prod
 - [ ] Compra em lote gera as parcelas (cartão + visão mensal)
 - [ ] Fatura do cartão e contas fixas marcam como pagas
 - [ ] `/dashboard` exibe histórico e projeção
-- [ ] **Schedules → Cron Jobs** lista `/api/keep-alive · 0 9 * * *` (keep-alive do Supabase)
+- [ ] **Schedules** lista `supabase-keep-alive` (`0 9 * * *`) — keep-alive do Supabase
 - [ ] `npm run build`, `npm run lint` e `npm test` continuam verdes no CI local
 
 ## Manter o Supabase ativo (plano Free)
@@ -368,10 +368,17 @@ janela de 1 ano). O app é usado quase todo dia, mas para cobrir férias e perí
 
 | Peça | O que faz |
 |---|---|
-| `vercel.json` → `crons` | `GET /api/keep-alive` todo dia às **09:00 UTC** (`0 9 * * *` ≈ 06:00 em Brasília) |
+| `vercel.json` → `schedules` | `supabase-keep-alive`: `0 9 * * *` (**09:00 UTC** ≈ 06:00 em Brasília), `path: /api/keep-alive`, `requestMethod: GET` |
 | `src/app/api/keep-alive/route.ts` | Confere o token e roda **uma consulta real** (`count` em `cards`, sem trafegar linhas) |
 | `src/lib/keep-alive.ts` | `checkCronAuth` — confere `Authorization: Bearer <CRON_SECRET>` em tempo constante |
 | `src/lib/supabase/admin.ts` | `createAdminClient()` com `SUPABASE_SECRET_KEY` (uso restrito ao servidor) |
+
+> **Schedules, não Cron Jobs.** A Vercel marcou Cron Jobs como **legado** e a declaração passou para
+> `schedules` (beta, disponível em todos os planos): a rota e o `CRON_SECRET` continuam iguais, mas agora
+> existe **histórico de execução por schedule**, **rodar/desabilitar sem redeploy** e suporte a Preview.
+> Dois detalhes da migração: um schedule com `path` envia **POST por padrão** (daí o
+> `"requestMethod": "GET"`) e **nunca** mantenha `crons` e `schedules` juntos — a rota rodaria duas vezes
+> por ocorrência.
 
 Como a autorização funciona:
 
@@ -394,10 +401,14 @@ curl.exe -H "Authorization: Bearer <CRON_SECRET>" https://<sua-url>.vercel.app/a
 # → {"ok":true,"at":"2026-11-28T09:00:03.512Z"}
 ```
 
-**Conferir o agendamento**: Vercel → projeto → **Schedules → Cron Jobs** deve listar
-`/api/keep-alive · 0 9 * * *` (cada execução aparece em **Logs**). Limites do plano **Hobby**: 1 execução
-**por dia** e horário com precisão de ±59 min; mudanças no `vercel.json` só valem após **novo deploy**.
-Projeto já pausado **não volta sozinho** — use **Resume project** no dashboard do Supabase.
+**Conferir o agendamento**: Vercel → projeto → **Schedules** deve listar `supabase-keep-alive`
+(`0 9 * * *`). A aba mostra o **histórico de execuções** de cada schedule e o botão **Run Schedule** para
+testar na hora; pela CLI: `npx vercel schedules list` e
+`npx vercel schedules invoke supabase-keep-alive`. Limites do plano **Hobby**: até 100 schedules
+estáticos, no máximo **1 execução a cada 15 min** e **jitter de 15 min** (o disparo cai numa janela de 15
+minutos). Mudanças no `vercel.json` só valem após **novo deploy**, mas **desabilitar ou rodar** um
+schedule não exige redeploy. Projeto já pausado **não volta sozinho** — use **Resume project** no
+dashboard do Supabase.
 
 > Alternativas sem código novo: um monitor externo (cron-job.org, UptimeRobot) pingando
 > `https://<projeto>.supabase.co/rest/v1/cards?select=id&limit=1` com a `publishable key`, ou um workflow
